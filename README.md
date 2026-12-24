@@ -1,4 +1,4 @@
-# TempoX
+# Temp’O
 
 Lecteur mobile de fichiers audio MP3 et de vidéos MP4, construit avec Expo et React Native.
 
@@ -22,7 +22,9 @@ Lecteur mobile de fichiers audio MP3 et de vidéos MP4, construit avec Expo et R
 - Pochettes trouvées téléchargées dans le stockage privé pour rester visibles hors ligne
 - Lecture audio en arrière-plan et commandes précédent/suivant sur l’écran de verrouillage Android
 - Lecture vidéo avec commandes natives
-- Les fichiers audio ne sont jamais envoyés; seuls les titres et noms d’artistes peuvent être recherchés auprès de catalogues musicaux en ligne
+- Affichage des paroles du morceau en cours, avec texte synchronisé lorsque LRCLIB en fournit
+- Mise en cache locale des paroles recherchées
+- Les fichiers audio ne sont jamais envoyés; seuls les titres, artistes et albums peuvent être recherchés auprès des catalogues musicaux ou du service de paroles
 
 ## Démarrer
 

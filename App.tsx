@@ -51,6 +51,7 @@ const PLAYLISTS_STORAGE_KEY = 'tempv2.playlists.v1';
 const LISTEN_COUNTS_STORAGE_KEY = 'tempv2.listen-counts.v1';
 const ONLINE_ARTWORK_CACHE_KEY = 'tempv2.online-artwork.v3';
 const MUSIC_RECOGNITION_SETTINGS_KEY = 'tempv2.music-recognition.v1';
+const LYRICS_CACHE_KEY = 'tempv2.lyrics.v1';
 const VISUALIZER_BAR_COUNT = 32;
 const ARTWORK_PALETTES = [
   { background: '#24344A', accent: '#7AB8C8', shade: '#5762A5' },
@@ -316,6 +317,126 @@ async function saveOnlineArtworkCache() {
   } catch (error) {
     console.warn('Impossible de conserver le cache des pochettes.', error);
   }
+}
+
+type LyricsResult =
+  | { status: 'found'; plain: string; synced: SyncedLyric[] }
+  | { status: 'missing' }
+  | { status: 'instrumental' };
+
+type SyncedLyric = {
+  time: number;
+  text: string;
+};
+
+const lyricsCache = new Map<string, LyricsResult>();
+let lyricsCacheLoad: Promise<void> | null = null;
+
+async function loadLyricsCache() {
+  if (!lyricsCacheLoad) {
+    lyricsCacheLoad = (async () => {
+      try {
+        const stored = await AsyncStorage.getItem(LYRICS_CACHE_KEY);
+        if (stored === null) return;
+        const parsed: unknown = JSON.parse(stored);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+        for (const [key, value] of Object.entries(parsed)) {
+          if (!value || typeof value !== 'object') continue;
+          const result = value as Record<string, unknown>;
+          if (result.status === 'missing' || result.status === 'instrumental') {
+            lyricsCache.set(key, { status: result.status });
+          } else if (result.status === 'found') {
+            const synced = Array.isArray(result.synced)
+              ? result.synced
+                  .filter((line): line is { time: number; text: string } =>
+                    !!line &&
+                    typeof line === 'object' &&
+                    typeof (line as Record<string, unknown>).time === 'number' &&
+                    typeof (line as Record<string, unknown>).text === 'string',
+                  )
+                  .map((line) => ({ time: line.time, text: line.text }))
+              : [];
+            if (typeof result.plain === 'string') {
+              lyricsCache.set(key, { status: 'found', plain: result.plain, synced });
+            }
+          }
+        }
+      } catch (error) {
+        console.warn('Paroles en cache indisponibles.', error);
+      }
+    })();
+  }
+  await lyricsCacheLoad;
+}
+
+async function saveLyricsCache() {
+  try {
+    await AsyncStorage.setItem(LYRICS_CACHE_KEY, JSON.stringify(Object.fromEntries(lyricsCache)));
+  } catch (error) {
+    console.warn('Impossible de conserver les paroles.', error);
+  }
+}
+
+function getLyricsCacheKey(title: string, artist: string) {
+  return `lyrics:${normalizeArtworkSearchText(artist)}:${normalizeArtworkSearchText(title)}`;
+}
+
+function parseSyncedLyrics(value?: string | null): SyncedLyric[] {
+  if (!value) return [];
+  const lines: SyncedLyric[] = [];
+  for (const rawLine of value.split(/\r?\n/)) {
+    const match = rawLine.match(/^\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\](.*)$/);
+    if (!match) continue;
+    const minutes = Number(match[1]);
+    const seconds = Number(match[2]);
+    const fraction = match[3] ? Number(match[3].padEnd(3, '0')) / 1000 : 0;
+    const text = match[4].trim();
+    if (text) lines.push({ time: minutes * 60 + seconds + fraction, text });
+  }
+  return lines;
+}
+
+async function fetchTrackLyrics(title: string, artist: string, album: string, duration: number) {
+  const query = new URLSearchParams({
+    track_name: title,
+    artist_name: artist,
+  });
+  if (album) query.set('album_name', album);
+  if (Number.isFinite(duration) && duration > 0) query.set('duration', String(Math.round(duration)));
+
+  const getResponse = await fetch(`https://lrclib.net/api/get?${query.toString()}`, {
+    headers: { 'Lrclib-Client': 'TempoX mobile player' },
+  });
+  if (getResponse.ok) {
+    const payload = (await getResponse.json()) as {
+      instrumental?: boolean;
+      plainLyrics?: string | null;
+      syncedLyrics?: string | null;
+    };
+    if (payload.instrumental) return { status: 'instrumental' } satisfies LyricsResult;
+    const plain = typeof payload.plainLyrics === 'string' ? payload.plainLyrics.trim() : '';
+    const synced = parseSyncedLyrics(payload.syncedLyrics);
+    if (plain || synced.length > 0) return { status: 'found', plain, synced } satisfies LyricsResult;
+  }
+
+  const searchParams = new URLSearchParams({ track_name: title });
+  if (artist) searchParams.set('artist_name', artist);
+  const searchResponse = await fetch(`https://lrclib.net/api/search?${searchParams.toString()}`, {
+    headers: { 'Lrclib-Client': 'TempoX mobile player' },
+  });
+  if (!searchResponse.ok) return { status: 'missing' } satisfies LyricsResult;
+  const results = (await searchResponse.json()) as {
+    instrumental?: boolean;
+    plainLyrics?: string | null;
+    syncedLyrics?: string | null;
+  }[];
+  const payload = results.find((result) => !result.instrumental && (result.plainLyrics || result.syncedLyrics));
+  if (!payload) return { status: 'missing' } satisfies LyricsResult;
+  const plain = typeof payload.plainLyrics === 'string' ? payload.plainLyrics.trim() : '';
+  const synced = parseSyncedLyrics(payload.syncedLyrics);
+  return plain || synced.length > 0
+    ? { status: 'found', plain, synced } satisfies LyricsResult
+    : { status: 'missing' } satisfies LyricsResult;
 }
 
 function requestMusicBrainz(url: string) {
@@ -1071,6 +1192,10 @@ export default function App() {
   const [musicRecognitionSettingsLoaded, setMusicRecognitionSettingsLoaded] = useState(false);
   const [loopMode, setLoopMode] = useState<LoopMode>('off');
   const [visualizerEnabled, setVisualizerEnabled] = useState(false);
+  const [showLyrics, setShowLyrics] = useState(false);
+  const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
+  const [lyricsForUri, setLyricsForUri] = useState<string | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
   const [visualizerLevels, setVisualizerLevels] = useState<number[]>(
     () => Array(VISUALIZER_BAR_COUNT).fill(0.06),
   );
@@ -1101,6 +1226,72 @@ export default function App() {
     playlists.flatMap((playlist) => playlist.tracks).find((item) => item.uri === selectedUri) ??
     null;
   const selectedPlaylist = playlists.find((item) => item.id === selectedPlaylistId) ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedMedia || selectedMedia.kind !== 'audio') return () => { cancelled = true; };
+
+    const { title, artist } = getArtworkSearchTerms(selectedMedia);
+    const mediaUri = selectedMedia.uri;
+    if (!title) {
+      void Promise.resolve().then(() => {
+        if (!cancelled) {
+          setLyrics({ status: 'missing' });
+          setLyricsForUri(mediaUri);
+          setLyricsLoading(false);
+        }
+      });
+      return () => { cancelled = true; };
+    }
+
+    const album = selectedMedia.album ?? '';
+    const cacheKey = getLyricsCacheKey(title, artist);
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      setLyricsLoading(true);
+      await loadLyricsCache();
+      if (cancelled) return;
+      const cached = lyricsCache.get(cacheKey);
+      if (cached) {
+        setLyrics(cached);
+        setLyricsForUri(mediaUri);
+        setLyricsLoading(false);
+        return;
+      }
+      try {
+        const result = await fetchTrackLyrics(
+          title,
+          artist,
+          album,
+          audioStatus.duration,
+        );
+        if (cancelled) return;
+        lyricsCache.set(cacheKey, result);
+        await saveLyricsCache();
+        setLyrics(result);
+        setLyricsForUri(mediaUri);
+      } catch {
+        if (!cancelled) {
+          setLyrics({ status: 'missing' });
+          setLyricsForUri(mediaUri);
+        }
+      } finally {
+        if (!cancelled) setLyricsLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedMedia,
+    selectedMedia?.uri,
+    selectedMedia?.kind,
+    selectedMedia?.title,
+    selectedMedia?.artist,
+    selectedMedia?.album,
+    audioStatus.duration,
+  ]);
   const visibleMedia = useMemo(() => {
     const filtered = mediaFiles.filter((item) => filter === 'all' || item.kind === filter);
     return filtered.sort((first, second) =>
@@ -1114,6 +1305,15 @@ export default function App() {
   const progress = audioStatus.duration
     ? Math.min(audioStatus.currentTime / audioStatus.duration, 1)
     : 0;
+  const activeLyricIndex = useMemo(() => {
+    if (lyrics?.status !== 'found' || lyrics.synced.length === 0) return -1;
+    let activeIndex = -1;
+    for (let index = 0; index < lyrics.synced.length; index += 1) {
+      if (lyrics.synced[index].time <= audioStatus.currentTime) activeIndex = index;
+      else break;
+    }
+    return activeIndex;
+  }, [audioStatus.currentTime, lyrics]);
   const savePlaylists = useCallback(async (updatedPlaylists: Playlist[]) => {
     try {
       const playlistsForStorage = updatedPlaylists.map(({ tracks, ...playlist }) => ({
@@ -2357,6 +2557,63 @@ export default function App() {
                     ? `${selectedMedia.artist} · ${selectedMedia.album}`
                     : selectedMedia.artist || selectedMedia.album || 'Fichier local'}
                 </Text>
+                <View style={styles.lyricsHeader}>
+                  <Text style={styles.visualizerLabel}>PAROLES</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: showLyrics }}
+                    onPress={() => setShowLyrics((visible) => !visible)}
+                    style={[styles.visualizerToggle, showLyrics && styles.lyricsToggleActive]}
+                  >
+                    <Text
+                      style={[
+                        styles.visualizerToggleText,
+                        showLyrics && styles.lyricsToggleTextActive,
+                      ]}
+                    >
+                      {showLyrics ? 'Masquer' : 'Afficher'}
+                    </Text>
+                  </Pressable>
+                </View>
+                {showLyrics && (
+                  <View style={styles.lyricsPanel}>
+                    {lyricsLoading || lyricsForUri !== selectedMedia.uri ? (
+                      <Text style={styles.lyricsMessage}>Recherche des paroles…</Text>
+                    ) : lyrics?.status === 'instrumental' ? (
+                      <Text style={styles.lyricsMessage}>Morceau instrumental</Text>
+                    ) : lyrics?.status === 'missing' || !lyrics ? (
+                      <Text style={styles.lyricsMessage}>Paroles introuvables pour ce morceau</Text>
+                    ) : lyrics.synced.length > 0 ? (
+                      <ScrollView
+                        nestedScrollEnabled
+                        showsVerticalScrollIndicator={false}
+                        style={styles.lyricsScroll}
+                      >
+                        {lyrics.synced.map((line, index) => (
+                          <Text
+                            key={`${line.time}-${index}`}
+                            style={[
+                              styles.lyricsLine,
+                              index === activeLyricIndex && styles.lyricsLineActive,
+                            ]}
+                          >
+                            {line.text}
+                          </Text>
+                        ))}
+                      </ScrollView>
+                    ) : (
+                      <ScrollView
+                        nestedScrollEnabled
+                        showsVerticalScrollIndicator={false}
+                        style={styles.lyricsScroll}
+                      >
+                        <Text style={styles.lyricsPlain}>
+                          {lyrics.plain || 'Paroles introuvables pour ce morceau'}
+                        </Text>
+                      </ScrollView>
+                    )}
+                  </View>
+                )}
                 <Pressable
                   accessibilityRole="adjustable"
                   accessibilityLabel="Position dans le morceau"
@@ -3187,6 +3444,54 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 16,
+  },
+  lyricsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 18,
+  },
+  lyricsToggleActive: {
+    backgroundColor: '#F17859',
+  },
+  lyricsToggleTextActive: {
+    color: '#17151A',
+  },
+  lyricsPanel: {
+    height: 220,
+    marginTop: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#343540',
+    backgroundColor: '#171820',
+    justifyContent: 'center',
+  },
+  lyricsScroll: {
+    maxHeight: 220,
+    paddingHorizontal: 16,
+    paddingVertical: 18,
+  },
+  lyricsMessage: {
+    color: '#A8A6B1',
+    fontSize: 12,
+    lineHeight: 18,
+    textAlign: 'center',
+  },
+  lyricsLine: {
+    color: '#8E8D97',
+    fontSize: 15,
+    lineHeight: 24,
+    textAlign: 'center',
+    marginBottom: 7,
+  },
+  lyricsLineActive: {
+    color: '#F17859',
+    fontWeight: '700',
+  },
+  lyricsPlain: {
+    color: '#D4D0D2',
+    fontSize: 14,
+    lineHeight: 23,
   },
   visualizerLabel: {
     color: '#777984',

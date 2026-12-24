@@ -37,20 +37,20 @@ jobs:
         run: ./gradlew assembleRelease
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/release/app-release.apk TempoX.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk TempO.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TempoX-Android
-          path: TempoX.apk
+          name: TempO-Android
+          path: TempO.apk
 
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="tempox-apk-1.3.5-${GITHUB_SHA::7}"
-          gh release create "$tag" TempoX.apk \
+          tag="tempo-o-apk-1.3.6-${GITHUB_SHA::7}"
+          gh release create "$tag" TempO.apk \
             --repo "$GITHUB_REPOSITORY" \
-            --title "TempoX 1.3.5 Android APK" \
-            --notes "APK Android TempoX 1.3.5 générée depuis le commit ${GITHUB_SHA}"
+            --title "Temp’O 1.3.6 Android APK" \
+            --notes "APK Android Temp’O 1.3.6 générée depuis le commit ${GITHUB_SHA}"

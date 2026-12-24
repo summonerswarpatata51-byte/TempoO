@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "TempoX",
-    "slug": "tempox",
-    "version": "1.3.5",
+    "name": "Temp’O",
+    "slug": "tempo-o",
+    "version": "1.3.6",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -10,8 +10,8 @@
       "supportsTablet": true
     },
     "android": {
-      "package": "com.anonymous.tempv2",
-      "versionCode": 18,
+      "package": "com.summonersogrest.tempo",
+      "versionCode": 19,
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
