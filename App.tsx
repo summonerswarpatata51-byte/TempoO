@@ -765,6 +765,7 @@ function getArtworkSearchTerms(item: MediaFile) {
   const cleanTitle = (value: string) =>
     value
       .replace(/^\s*[【[][^】\]]+[】\]]\s*/, '')
+      .replace(/^\s*\d{1,3}\s*[-–—._]\s*/, '')
       .replace(/\[[^\]]*\]|\([^)]*\)|（[^）]*）|［[^］]*］/g, ' ')
       .replace(/\b(?:official|audio|video|lyrics?|clip|visualizer|hd|4k)\b/gi, ' ')
       .replace(/\s+/g, ' ')
