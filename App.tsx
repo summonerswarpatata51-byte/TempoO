@@ -51,7 +51,7 @@ const PLAYLISTS_STORAGE_KEY = 'tempv2.playlists.v1';
 const LISTEN_COUNTS_STORAGE_KEY = 'tempv2.listen-counts.v1';
 const ONLINE_ARTWORK_CACHE_KEY = 'tempv2.online-artwork.v3';
 const MUSIC_RECOGNITION_SETTINGS_KEY = 'tempv2.music-recognition.v1';
-const LYRICS_CACHE_KEY = 'tempv2.lyrics.v2';
+const LYRICS_CACHE_KEY = 'tempv2.lyrics.v4';
 const VISUALIZER_BAR_COUNT = 32;
 const ARTWORK_PALETTES = [
   { background: '#24344A', accent: '#7AB8C8', shade: '#5762A5' },
@@ -377,8 +377,9 @@ async function saveLyricsCache() {
   }
 }
 
-function getLyricsCacheKey(title: string, artist: string) {
-  return `lyrics:v2:${normalizeArtworkSearchText(artist)}:${normalizeArtworkSearchText(title)}`;
+function getLyricsCacheKey(title: string, artist: string, album: string, duration: number) {
+  const durationBucket = duration > 0 ? Math.round(duration / 5) * 5 : 0;
+  return `lyrics:v4:${normalizeArtworkSearchText(artist)}:${normalizeArtworkSearchText(title)}:${normalizeArtworkSearchText(album)}:${durationBucket}`;
 }
 
 function parseSyncedLyrics(value?: string | null): SyncedLyric[] {
@@ -399,28 +400,76 @@ function parseSyncedLyrics(value?: string | null): SyncedLyric[] {
 type LyricsCandidate = {
   trackName?: string;
   artistName?: string;
+  albumName?: string;
+  duration?: number;
   instrumental?: boolean;
   plainLyrics?: string | null;
   syncedLyrics?: string | null;
 };
 
-function findLyricsMatch(candidates: LyricsCandidate[], title: string, artist: string) {
+function lyricsCandidateHasText(candidate: LyricsCandidate) {
+  return !!candidate.plainLyrics?.trim() || !!candidate.syncedLyrics?.trim();
+}
+
+function findLyricsMatch(
+  candidates: LyricsCandidate[],
+  title: string,
+  artist: string,
+  album: string,
+  duration: number,
+) {
   const expectedTitle = normalizeArtworkSearchText(title);
-  const exactTitleMatches = candidates.filter(
+  let exactTitleMatches = candidates.filter(
     (candidate) =>
       normalizeArtworkSearchText(candidate.trackName ?? '') === expectedTitle &&
       normalizeArtworkSearchText(candidate.artistName ?? ''),
   );
   if (artist) {
     const expectedArtist = normalizeArtworkSearchText(artist);
-    return exactTitleMatches.find(
-      (candidate) => normalizeArtworkSearchText(candidate.artistName ?? '') === expectedArtist,
+    exactTitleMatches = exactTitleMatches.filter((candidate) => {
+      const actualArtist = normalizeArtworkSearchText(candidate.artistName ?? '');
+      return actualArtist === expectedArtist || actualArtist.startsWith(`${expectedArtist} `);
+    });
+  } else {
+    const expectedAlbum = normalizeArtworkSearchText(album);
+    const albumMatches = expectedAlbum
+      ? exactTitleMatches.filter(
+          (candidate) => normalizeArtworkSearchText(candidate.albumName ?? '') === expectedAlbum,
+        )
+      : [];
+    if (albumMatches.length > 0) exactTitleMatches = albumMatches;
+
+    if (duration > 0) {
+      const tolerance = Math.max(5, duration * 0.03);
+      const durationMatches = exactTitleMatches.filter(
+        (candidate) =>
+          typeof candidate.duration === 'number' &&
+          Math.abs(candidate.duration - duration) <= tolerance,
+      );
+      if (new Set(durationMatches.map((candidate) => normalizeArtworkSearchText(candidate.artistName ?? ''))).size === 1) {
+        exactTitleMatches = durationMatches;
+      }
+    }
+    const artists = new Set(
+      exactTitleMatches.map((candidate) => normalizeArtworkSearchText(candidate.artistName ?? '')),
     );
+    if (artists.size !== 1) return undefined;
   }
-  const artists = new Set(
-    exactTitleMatches.map((candidate) => normalizeArtworkSearchText(candidate.artistName ?? '')),
+
+  const withLyrics = exactTitleMatches.filter(
+    (candidate) => lyricsCandidateHasText(candidate) || candidate.instrumental,
   );
-  return artists.size === 1 ? exactTitleMatches[0] : undefined;
+  if (withLyrics.length === 0) return undefined;
+  if (duration > 0) {
+    const tolerance = Math.max(5, duration * 0.03);
+    const durationMatch = withLyrics.find(
+      (candidate) =>
+        typeof candidate.duration === 'number' &&
+        Math.abs(candidate.duration - duration) <= tolerance,
+    );
+    if (durationMatch) return durationMatch;
+  }
+  return withLyrics.find((candidate) => lyricsCandidateHasText(candidate)) ?? withLyrics[0];
 }
 
 function lyricsResultFromCandidate(candidate?: LyricsCandidate): LyricsResult {
@@ -439,10 +488,11 @@ async function fetchTrackLyrics(
   album: string,
   duration: number,
 ): Promise<LyricsResult> {
-  if (artist) {
+  const resolvedArtist = artist || await findLyricsArtist(title, album, duration);
+  if (resolvedArtist) {
     const query = new URLSearchParams({
       track_name: title,
-      artist_name: artist,
+      artist_name: resolvedArtist,
     });
     if (album) query.set('album_name', album);
     if (Number.isFinite(duration) && duration > 0) {
@@ -454,19 +504,76 @@ async function fetchTrackLyrics(
     });
     if (getResponse.ok) {
       const payload = (await getResponse.json()) as LyricsCandidate;
-      const match = findLyricsMatch([payload], title, artist);
+      const match = findLyricsMatch([payload], title, resolvedArtist, album, duration);
       if (match) return lyricsResultFromCandidate(match);
     }
   }
 
   const searchParams = new URLSearchParams({ track_name: title });
-  if (artist) searchParams.set('artist_name', artist);
+  if (resolvedArtist) searchParams.set('artist_name', resolvedArtist);
   const searchResponse = await fetch(`https://lrclib.net/api/search?${searchParams.toString()}`, {
     headers: { 'Lrclib-Client': 'TempoX mobile player' },
   });
   if (!searchResponse.ok) return { status: 'missing' };
   const results = (await searchResponse.json()) as LyricsCandidate[];
-  return lyricsResultFromCandidate(findLyricsMatch(results, title, artist));
+  return lyricsResultFromCandidate(
+    findLyricsMatch(results, title, resolvedArtist ?? '', album, duration),
+  );
+}
+
+async function findLyricsArtist(title: string, album: string, duration: number) {
+  try {
+    const escapeQuery = (value: string) => value.replace(/["\\]/g, '\\$&');
+    const query = [
+      `recording:"${escapeQuery(title)}"`,
+      album ? `release:"${escapeQuery(album)}"` : '',
+    ]
+      .filter(Boolean)
+      .join(' AND ');
+    const response = await requestMusicBrainz(
+      `https://musicbrainz.org/ws/2/recording/?query=${encodeURIComponent(query)}&fmt=json&limit=25`,
+    );
+    const payload = (await response.json()) as {
+      recordings?: {
+        title?: string;
+        score?: number;
+        length?: number;
+        'artist-credit'?: { name?: string; artist?: { name?: string } }[];
+      }[];
+    };
+    const candidates = (payload.recordings ?? [])
+      .filter((recording) =>
+        normalizeArtworkSearchText(recording.title ?? '') === normalizeArtworkSearchText(title),
+      )
+      .filter((recording) => (recording.score ?? 0) >= 75)
+      .map((recording) => ({
+        recording,
+        artist: recording['artist-credit']?.[0]?.artist?.name ??
+          recording['artist-credit']?.[0]?.name ??
+          '',
+      }))
+      .filter((candidate) => candidate.artist);
+
+    const durationMatches =
+      duration > 0
+        ? candidates.filter(
+            ({ recording }) =>
+              typeof recording.length === 'number' &&
+              Math.abs(recording.length / 1000 - duration) <= Math.max(5, duration * 0.04),
+          )
+        : [];
+    const matches = durationMatches.length > 0 ? durationMatches : candidates;
+    const artists = new Map(
+      matches.map((candidate) => [
+        normalizeArtworkSearchText(candidate.artist),
+        candidate.artist,
+      ]),
+    );
+    return artists.size === 1 ? [...artists.values()][0] : undefined;
+  } catch (error) {
+    console.warn('Identification du morceau via MusicBrainz impossible.', error);
+    return undefined;
+  }
 }
 
 function requestMusicBrainz(url: string) {
@@ -1274,7 +1381,8 @@ export default function App() {
     }
 
     const album = selectedMedia.album ?? '';
-    const cacheKey = getLyricsCacheKey(title, artist);
+    const duration = audioStatus.duration;
+    const cacheKey = getLyricsCacheKey(title, artist, album, duration);
     void (async () => {
       await Promise.resolve();
       if (cancelled) return;
@@ -1293,7 +1401,7 @@ export default function App() {
           title,
           artist,
           album,
-          audioStatus.duration,
+          duration,
         );
         if (cancelled) return;
         lyricsCache.set(cacheKey, result);
