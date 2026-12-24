@@ -80,7 +80,12 @@ function isMediaFile(value: unknown): value is MediaFile {
 }
 
 function getDisplayTitle(item: MediaFile) {
-  return item.title || item.name.replace(/\.[^.]+$/, '');
+  const title = item.title || item.name.replace(/\.[^.]+$/, '');
+  const filenameTerms = getFilenameSearchTerms(title);
+  return filenameTerms.artist &&
+    (isNumericTrackNumber(filenameTerms.artist) || isPlaceholderArtist(filenameTerms.artist))
+    ? filenameTerms.title
+    : title;
 }
 
 function getListenCountKey(item: MediaFile) {
@@ -167,6 +172,23 @@ function isNumericTrackNumber(value?: string) {
   return /^\d{1,3}$/.test(value?.trim() ?? '');
 }
 
+const PLACEHOLDER_ARTISTS = new Set([
+  'na',
+  'unknown',
+  'unknownartist',
+  'unknowartist',
+  'artisteinconnu',
+  'inconnu',
+  'none',
+  'null',
+  'undefined',
+]);
+
+function isPlaceholderArtist(value?: string) {
+  const normalized = value?.trim().toLocaleLowerCase().replace(/[\s._-]/g, '') ?? '';
+  return PLACEHOLDER_ARTISTS.has(normalized);
+}
+
 function decodeId3Text(frame: Uint8Array) {
   if (frame.length < 2) return '';
   const encoding = frame[0];
@@ -248,7 +270,9 @@ async function extractId3Metadata(uri: string): Promise<Id3Metadata> {
       if (frameId === titleFrameId) metadata.title = decodeId3Text(payload);
       if (frameId === artistFrameId) {
         const artist = decodeId3Text(payload);
-        if (!isNumericTrackNumber(artist)) metadata.artist = artist;
+        if (!isNumericTrackNumber(artist) && !isPlaceholderArtist(artist)) {
+          metadata.artist = artist;
+        }
       }
       if (frameId === albumFrameId) metadata.album = decodeId3Text(payload);
       if (durationFrameId && frameId === durationFrameId) {
@@ -759,9 +783,16 @@ function getArtworkSearchTerms(item: MediaFile) {
     rawTitle.match(/^\s*[【[]([^】\]]+)[】\]]/)?.[1] ??
     filenameTerms.title.match(/^\s*[【[]([^】\]]+)[】\]]/)?.[1] ??
     '';
-  const taggedArtist = isNumericTrackNumber(titleTerms.artist) ? '' : titleTerms.artist;
-  const metadataArtist = isNumericTrackNumber(item.artist) ? '' : item.artist;
-  const filenameArtist = isNumericTrackNumber(filenameTerms.artist) ? '' : filenameTerms.artist;
+  const taggedArtist =
+    isNumericTrackNumber(titleTerms.artist) || isPlaceholderArtist(titleTerms.artist)
+      ? ''
+      : titleTerms.artist;
+  const metadataArtist =
+    isNumericTrackNumber(item.artist) || isPlaceholderArtist(item.artist) ? '' : item.artist;
+  const filenameArtist =
+    isNumericTrackNumber(filenameTerms.artist) || isPlaceholderArtist(filenameTerms.artist)
+      ? ''
+      : filenameTerms.artist;
   const cleanTitle = (value: string) =>
     value
       .replace(/^\s*[【[][^】\]]+[】\]]\s*/, '')
@@ -1625,7 +1656,12 @@ export default function App() {
   const enrichImportedArtists = useCallback(async (items: MediaFile[]) => {
     const updates = new Map<string, MediaFile>();
     for (const item of items) {
-      if (item.kind !== 'audio' || (item.artist && !isNumericTrackNumber(item.artist))) continue;
+      if (
+        item.kind !== 'audio' ||
+        (item.artist &&
+          !isNumericTrackNumber(item.artist) &&
+          !isPlaceholderArtist(item.artist))
+      ) continue;
       const { title, artist: filenameArtist } = getArtworkSearchTerms(item);
       const artist =
         filenameArtist ||
@@ -1635,7 +1671,9 @@ export default function App() {
     if (updates.size === 0) return;
 
     const updateTrack = (track: MediaFile) =>
-      track.artist && !isNumericTrackNumber(track.artist)
+      track.artist &&
+      !isNumericTrackNumber(track.artist) &&
+      !isPlaceholderArtist(track.artist)
         ? track
         : updates.get(track.uri) ?? track;
     setMediaFiles((current) => current.map(updateTrack));
@@ -1727,10 +1765,7 @@ export default function App() {
     if (selectedTrack?.artworkUri) {
       audioPlaylistRef.current.updateLockScreenMetadata({
         title: getDisplayTitle(selectedTrack),
-        artist:
-          selectedTrack.artist ||
-          getFilenameSearchTerms(selectedTrack.name).artist ||
-          'Fichier local',
+        artist: getArtworkSearchTerms(selectedTrack).artist || 'Fichier local',
         artworkUrl: selectedTrack.artworkUri,
       });
     }
@@ -2025,7 +2060,7 @@ export default function App() {
       true,
       {
         title: getDisplayTitle(item),
-        artist: item.artist || getFilenameSearchTerms(item.name).artist || 'Fichier local',
+        artist: getArtworkSearchTerms(item).artist || 'Fichier local',
         artworkUrl: item.artworkUri,
       },
       {
@@ -2051,7 +2086,7 @@ export default function App() {
       if (changedTrack) incrementListenCount(item);
       audioPlaylist.updateLockScreenMetadata({
         title: getDisplayTitle(item),
-        artist: item.artist || getFilenameSearchTerms(item.name).artist || 'Fichier local',
+        artist: getArtworkSearchTerms(item).artist || 'Fichier local',
         artworkUrl: item.artworkUri,
       });
     });
@@ -2667,8 +2702,10 @@ export default function App() {
                       <View style={styles.trackInfo}>
                         <Text numberOfLines={1} style={styles.trackName}>{getDisplayTitle(item)}</Text>
                         <Text style={styles.trackMeta}>
-                          {item.kind === 'audio' ? item.artist || 'AUDIO · MP3' : 'VIDÉO · MP4'}
-                          {item.album && item.artist ? ` · ${item.album}` : ''}
+                          {item.kind === 'audio'
+                            ? getArtworkSearchTerms(item).artist || 'AUDIO · MP3'
+                            : 'VIDÉO · MP4'}
+                          {item.album && getArtworkSearchTerms(item).artist ? ` · ${item.album}` : ''}
                           {item.size ? ` · ${(item.size / (1024 * 1024)).toFixed(1)} Mo` : ''}
                         </Text>
                         {item.kind === 'audio' && (
@@ -2878,9 +2915,11 @@ export default function App() {
                   {getDisplayTitle(selectedMedia)}
                 </Text>
                 <Text style={styles.nowPlayingArtist}>
-                  {selectedMedia.artist && selectedMedia.album
-                    ? `${selectedMedia.artist} · ${selectedMedia.album}`
-                    : selectedMedia.artist || selectedMedia.album || 'Fichier local'}
+                  {getArtworkSearchTerms(selectedMedia).artist && selectedMedia.album
+                    ? `${getArtworkSearchTerms(selectedMedia).artist} · ${selectedMedia.album}`
+                    : getArtworkSearchTerms(selectedMedia).artist ||
+                      selectedMedia.album ||
+                      'Fichier local'}
                 </Text>
                 <View style={styles.lyricsHeader}>
                   <Text style={styles.visualizerLabel}>PAROLES</Text>

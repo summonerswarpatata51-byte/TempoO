@@ -13,6 +13,7 @@ Lecteur mobile de fichiers audio MP3 et de vidéos MP4, construit avec Expo et R
 - Pochettes intégrées des MP3, avec visuel de remplacement si aucune image n’est présente
 - Lecture des tags MP3 à l’import et recherche de l’artiste manquant dans LRCLIB, MusicBrainz, Deezer et Apple Music, avec comparaison du titre, de l’album et de la durée lorsqu’ils sont disponibles
 - Les numéros de piste au début des tags ou noms de fichiers, comme « 009 - Titre », sont retirés du titre utilisé pour la recherche et ne sont pas pris pour le nom de l’artiste
+- Les valeurs d’artiste de remplacement comme « NA » ou « Unknown » sont considérées comme manquantes et déclenchent la recherche automatique
 - Lecture audio avec pause, reprise, avance/recul de 15 secondes et recherche
 - Navigation vers le morceau précédent ou suivant
 - Lecture successive des pistes d’une playlist, audio ou vidéo
