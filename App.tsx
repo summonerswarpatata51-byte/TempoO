@@ -32,6 +32,7 @@ type MediaFile = {
   kind: MediaKind;
   size?: number;
   addedAt?: number;
+  duration?: number;
   artworkUri?: string;
   title?: string;
   artist?: string;
@@ -70,6 +71,7 @@ function isMediaFile(value: unknown): value is MediaFile {
     (file.kind === 'audio' || file.kind === 'video') &&
     (file.size === undefined || typeof file.size === 'number') &&
     (file.addedAt === undefined || typeof file.addedAt === 'number') &&
+    (file.duration === undefined || typeof file.duration === 'number') &&
     (file.artworkUri === undefined || typeof file.artworkUri === 'string') &&
     (file.title === undefined || typeof file.title === 'string') &&
     (file.artist === undefined || typeof file.artist === 'string') &&
@@ -159,7 +161,7 @@ function findNullByte(bytes: Uint8Array, start: number, utf16 = false) {
   return bytes.length;
 }
 
-type Id3Metadata = Pick<MediaFile, 'artworkUri' | 'title' | 'artist' | 'album'>;
+type Id3Metadata = Pick<MediaFile, 'artworkUri' | 'title' | 'artist' | 'album' | 'duration'>;
 
 function decodeId3Text(frame: Uint8Array) {
   if (frame.length < 2) return '';
@@ -216,6 +218,7 @@ async function extractId3Metadata(uri: string): Promise<Id3Metadata> {
     const artistFrameId = header[3] === 2 ? 'TP1' : 'TPE1';
     const albumFrameId = header[3] === 2 ? 'TAL' : 'TALB';
     const artworkFrameId = header[3] === 2 ? 'PIC' : 'APIC';
+    const durationFrameId = header[3] === 2 ? '' : 'TLEN';
 
     while (offset + frameHeaderSize <= tag.length) {
       const frameId = String.fromCharCode(
@@ -241,6 +244,12 @@ async function extractId3Metadata(uri: string): Promise<Id3Metadata> {
       if (frameId === titleFrameId) metadata.title = decodeId3Text(payload);
       if (frameId === artistFrameId) metadata.artist = decodeId3Text(payload);
       if (frameId === albumFrameId) metadata.album = decodeId3Text(payload);
+      if (durationFrameId && frameId === durationFrameId) {
+        const durationMilliseconds = Number(decodeId3Text(payload));
+        if (Number.isFinite(durationMilliseconds) && durationMilliseconds > 0) {
+          metadata.duration = durationMilliseconds / 1000;
+        }
+      }
 
       if (frameId === artworkFrameId) {
         const textEncoding = payload[0];
@@ -522,6 +531,49 @@ async function fetchTrackLyrics(
 }
 
 async function findLyricsArtist(title: string, album: string, duration: number) {
+  try {
+    const params = new URLSearchParams({ track_name: title });
+    const response = await fetch(`https://lrclib.net/api/search?${params.toString()}`, {
+      headers: { 'Lrclib-Client': 'TempoX mobile player' },
+    });
+    if (response.ok) {
+      const results = (await response.json()) as LyricsCandidate[];
+      let matches = results.filter(
+        (candidate) =>
+          normalizeArtworkSearchText(candidate.trackName ?? '') ===
+            normalizeArtworkSearchText(title) &&
+          !!candidate.artistName?.trim() &&
+          lyricsCandidateHasText(candidate),
+      );
+      if (album) {
+        const albumMatches = matches.filter(
+          (candidate) =>
+            normalizeArtworkSearchText(candidate.albumName ?? '') ===
+            normalizeArtworkSearchText(album),
+        );
+        if (albumMatches.length > 0) matches = albumMatches;
+      }
+      if (duration > 0) {
+        const tolerance = Math.max(5, duration * 0.03);
+        const durationMatches = matches.filter(
+          (candidate) =>
+            typeof candidate.duration === 'number' &&
+            Math.abs(candidate.duration - duration) <= tolerance,
+        );
+        if (durationMatches.length > 0) matches = durationMatches;
+      }
+      const artists = new Map(
+        matches.map((candidate) => [
+          normalizeArtworkSearchText(candidate.artistName ?? ''),
+          candidate.artistName ?? '',
+        ]),
+      );
+      if (artists.size === 1) return [...artists.values()][0];
+    }
+  } catch (error) {
+    console.warn('Identification du morceau via LRCLIB impossible.', error);
+  }
+
   try {
     const escapeQuery = (value: string) => value.replace(/["\\]/g, '\\$&');
     const query = [
@@ -1381,7 +1433,7 @@ export default function App() {
     }
 
     const album = selectedMedia.album ?? '';
-    const duration = audioStatus.duration;
+    const duration = audioStatus.duration || selectedMedia.duration || 0;
     const cacheKey = getLyricsCacheKey(title, artist, album, duration);
     void (async () => {
       await Promise.resolve();
@@ -1428,6 +1480,7 @@ export default function App() {
     selectedMedia?.title,
     selectedMedia?.artist,
     selectedMedia?.album,
+    selectedMedia?.duration,
     audioStatus.duration,
   ]);
   const visibleMedia = useMemo(() => {
@@ -1474,6 +1527,43 @@ export default function App() {
       return false;
     }
   }, []);
+
+  const enrichImportedArtists = useCallback(async (items: MediaFile[]) => {
+    const updates = new Map<string, MediaFile>();
+    for (const item of items) {
+      if (item.kind !== 'audio' || item.artist) continue;
+      const { title, artist: filenameArtist } = getArtworkSearchTerms(item);
+      const artist =
+        filenameArtist ||
+        (title ? await findLyricsArtist(title, item.album ?? '', item.duration ?? 0) : undefined);
+      if (artist) updates.set(item.uri, { ...item, artist });
+    }
+    if (updates.size === 0) return;
+
+    const updateTrack = (track: MediaFile) =>
+      track.artist ? track : updates.get(track.uri) ?? track;
+    setMediaFiles((current) => current.map(updateTrack));
+    playbackQueue.current = {
+      ...playbackQueue.current,
+      tracks: playbackQueue.current.tracks.map(updateTrack),
+    };
+    setAudioQueue((current) => ({
+      ...current,
+      tracks: current.tracks.map(updateTrack),
+    }));
+
+    const updatedPlaylists = playlistsRef.current.map((playlist) => ({
+      ...playlist,
+      tracks: playlist.tracks.map(updateTrack),
+    }));
+    const playlistMetadataChanged = updatedPlaylists.some((playlist, index) =>
+      playlist.tracks.some(
+        (track, trackIndex) =>
+          track.artist !== playlistsRef.current[index]?.tracks[trackIndex]?.artist,
+      ),
+    );
+    if (playlistMetadataChanged) await savePlaylists(updatedPlaylists);
+  }, [savePlaylists]);
 
   const incrementListenCount = useCallback((item: MediaFile) => {
     if (item.kind !== 'audio') return;
@@ -2178,6 +2268,7 @@ export default function App() {
           return [...current, ...imported.filter((item) => !knownUris.has(item.uri))];
         });
         if (!selectedUri) playMedia(imported[0]);
+        void enrichImportedArtists(imported);
         if (musicRecognitionEnabled && musicRecognitionSettingsLoaded) {
           void identifyImportedTracks(imported);
         } else {
