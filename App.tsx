@@ -51,7 +51,7 @@ const PLAYLISTS_STORAGE_KEY = 'tempv2.playlists.v1';
 const LISTEN_COUNTS_STORAGE_KEY = 'tempv2.listen-counts.v1';
 const ONLINE_ARTWORK_CACHE_KEY = 'tempv2.online-artwork.v3';
 const MUSIC_RECOGNITION_SETTINGS_KEY = 'tempv2.music-recognition.v1';
-const LYRICS_CACHE_KEY = 'tempv2.lyrics.v1';
+const LYRICS_CACHE_KEY = 'tempv2.lyrics.v2';
 const VISUALIZER_BAR_COUNT = 32;
 const ARTWORK_PALETTES = [
   { background: '#24344A', accent: '#7AB8C8', shade: '#5762A5' },
@@ -378,7 +378,7 @@ async function saveLyricsCache() {
 }
 
 function getLyricsCacheKey(title: string, artist: string) {
-  return `lyrics:${normalizeArtworkSearchText(artist)}:${normalizeArtworkSearchText(title)}`;
+  return `lyrics:v2:${normalizeArtworkSearchText(artist)}:${normalizeArtworkSearchText(title)}`;
 }
 
 function parseSyncedLyrics(value?: string | null): SyncedLyric[] {
@@ -396,27 +396,67 @@ function parseSyncedLyrics(value?: string | null): SyncedLyric[] {
   return lines;
 }
 
-async function fetchTrackLyrics(title: string, artist: string, album: string, duration: number) {
-  const query = new URLSearchParams({
-    track_name: title,
-    artist_name: artist,
-  });
-  if (album) query.set('album_name', album);
-  if (Number.isFinite(duration) && duration > 0) query.set('duration', String(Math.round(duration)));
+type LyricsCandidate = {
+  trackName?: string;
+  artistName?: string;
+  instrumental?: boolean;
+  plainLyrics?: string | null;
+  syncedLyrics?: string | null;
+};
 
-  const getResponse = await fetch(`https://lrclib.net/api/get?${query.toString()}`, {
-    headers: { 'Lrclib-Client': 'TempoX mobile player' },
-  });
-  if (getResponse.ok) {
-    const payload = (await getResponse.json()) as {
-      instrumental?: boolean;
-      plainLyrics?: string | null;
-      syncedLyrics?: string | null;
-    };
-    if (payload.instrumental) return { status: 'instrumental' } satisfies LyricsResult;
-    const plain = typeof payload.plainLyrics === 'string' ? payload.plainLyrics.trim() : '';
-    const synced = parseSyncedLyrics(payload.syncedLyrics);
-    if (plain || synced.length > 0) return { status: 'found', plain, synced } satisfies LyricsResult;
+function findLyricsMatch(candidates: LyricsCandidate[], title: string, artist: string) {
+  const expectedTitle = normalizeArtworkSearchText(title);
+  const exactTitleMatches = candidates.filter(
+    (candidate) =>
+      normalizeArtworkSearchText(candidate.trackName ?? '') === expectedTitle &&
+      normalizeArtworkSearchText(candidate.artistName ?? ''),
+  );
+  if (artist) {
+    const expectedArtist = normalizeArtworkSearchText(artist);
+    return exactTitleMatches.find(
+      (candidate) => normalizeArtworkSearchText(candidate.artistName ?? '') === expectedArtist,
+    );
+  }
+  const artists = new Set(
+    exactTitleMatches.map((candidate) => normalizeArtworkSearchText(candidate.artistName ?? '')),
+  );
+  return artists.size === 1 ? exactTitleMatches[0] : undefined;
+}
+
+function lyricsResultFromCandidate(candidate?: LyricsCandidate): LyricsResult {
+  if (!candidate) return { status: 'missing' };
+  if (candidate.instrumental) return { status: 'instrumental' };
+  const plain = typeof candidate.plainLyrics === 'string' ? candidate.plainLyrics.trim() : '';
+  const synced = parseSyncedLyrics(candidate.syncedLyrics);
+  return plain || synced.length > 0
+    ? { status: 'found', plain, synced }
+    : { status: 'missing' };
+}
+
+async function fetchTrackLyrics(
+  title: string,
+  artist: string,
+  album: string,
+  duration: number,
+): Promise<LyricsResult> {
+  if (artist) {
+    const query = new URLSearchParams({
+      track_name: title,
+      artist_name: artist,
+    });
+    if (album) query.set('album_name', album);
+    if (Number.isFinite(duration) && duration > 0) {
+      query.set('duration', String(Math.round(duration)));
+    }
+
+    const getResponse = await fetch(`https://lrclib.net/api/get?${query.toString()}`, {
+      headers: { 'Lrclib-Client': 'TempoX mobile player' },
+    });
+    if (getResponse.ok) {
+      const payload = (await getResponse.json()) as LyricsCandidate;
+      const match = findLyricsMatch([payload], title, artist);
+      if (match) return lyricsResultFromCandidate(match);
+    }
   }
 
   const searchParams = new URLSearchParams({ track_name: title });
@@ -424,19 +464,9 @@ async function fetchTrackLyrics(title: string, artist: string, album: string, du
   const searchResponse = await fetch(`https://lrclib.net/api/search?${searchParams.toString()}`, {
     headers: { 'Lrclib-Client': 'TempoX mobile player' },
   });
-  if (!searchResponse.ok) return { status: 'missing' } satisfies LyricsResult;
-  const results = (await searchResponse.json()) as {
-    instrumental?: boolean;
-    plainLyrics?: string | null;
-    syncedLyrics?: string | null;
-  }[];
-  const payload = results.find((result) => !result.instrumental && (result.plainLyrics || result.syncedLyrics));
-  if (!payload) return { status: 'missing' } satisfies LyricsResult;
-  const plain = typeof payload.plainLyrics === 'string' ? payload.plainLyrics.trim() : '';
-  const synced = parseSyncedLyrics(payload.syncedLyrics);
-  return plain || synced.length > 0
-    ? { status: 'found', plain, synced } satisfies LyricsResult
-    : { status: 'missing' } satisfies LyricsResult;
+  if (!searchResponse.ok) return { status: 'missing' };
+  const results = (await searchResponse.json()) as LyricsCandidate[];
+  return lyricsResultFromCandidate(findLyricsMatch(results, title, artist));
 }
 
 function requestMusicBrainz(url: string) {
