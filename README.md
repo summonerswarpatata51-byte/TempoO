@@ -20,7 +20,6 @@ Lecteur mobile de fichiers audio MP3 et de vidéos MP4, construit avec Expo et R
 - Boucle du morceau en cours ou boucle complète de la playlist
 - Visualiseur audio en temps réel à partir du signal du morceau
 - Recherche facultative de pochettes sur MusicBrainz, Cover Art Archive, Deezer, Apple Music, YouTube et YouTube Music avec plusieurs variantes de recherche, prise en charge des titres japonais et récupération directe des miniatures YouTube
-- Identification facultative des morceaux sans pochette à l’import, via AudD après l’échec des recherches habituelles
 - Vérification à la demande des pochettes existantes; seules les correspondances fiables remplacent les images actuelles
 - Pochettes trouvées téléchargées dans le stockage privé pour rester visibles hors ligne
 - Lecture audio en arrière-plan et commandes précédent/suivant sur l’écran de verrouillage Android
@@ -45,23 +44,3 @@ La recherche de pochettes en ligne ne démarre qu’après confirmation lors de 
 ou lorsque l’utilisateur appuie sur « Rechercher les pochettes manquantes ».
 « Corriger les pochettes existantes » relance une recherche précise et conserve l’image
 actuelle si les catalogues ne confirment pas le titre.
-
-## Identification audio facultative
-
-La fonction est désactivée par défaut. Après avoir déployé le Worker ci-dessous,
-saisissez son URL HTTPS sur l’écran principal puis activez « Identification audio ».
-À l’import, seuls les MP3 sans pochette pour lesquels la recherche habituelle échoue
-sont transmis au Worker, qui les relaie à AudD sans les enregistrer. L’identification
-met à jour les métadonnées et relance la recherche de pochette. Les fichiers de plus
-de 20 Mo ne sont pas acceptés; le Worker limite aussi les demandes à 10 par adresse IP
-et par minute.
-
-1. Créez un compte AudD et récupérez un jeton API.
-2. Depuis le dépôt, exécutez `npx wrangler login`.
-3. Enregistrez le jeton avec `npx wrangler secret put AUDD_API_TOKEN`.
-4. Déployez le Worker avec `npx wrangler deploy`.
-5. Copiez l’URL `https://…workers.dev` affichée dans le champ de l’application.
-
-Le jeton AudD reste un secret Cloudflare et n’est jamais inclus dans l’APK.
-Vérifiez les quotas et éventuels tarifs de votre compte AudD avant de l’activer.
-Les tests du Worker se lancent avec `npm run test:worker`.

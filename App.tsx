@@ -51,7 +51,6 @@ type Playlist = {
 const PLAYLISTS_STORAGE_KEY = 'tempv2.playlists.v1';
 const LISTEN_COUNTS_STORAGE_KEY = 'tempv2.listen-counts.v1';
 const ONLINE_ARTWORK_CACHE_KEY = 'tempv2.online-artwork.v3';
-const MUSIC_RECOGNITION_SETTINGS_KEY = 'tempv2.music-recognition.v1';
 const LYRICS_CACHE_KEY = 'tempv2.lyrics.v4';
 const VISUALIZER_BAR_COUNT = 32;
 const ARTWORK_PALETTES = [
@@ -1137,57 +1136,6 @@ async function fetchArtworkJson(url: string) {
   }
 }
 
-type RecognizedTrack = {
-  title: string;
-  artist: string;
-  album?: string;
-};
-
-async function recognizeAudioTrack(item: MediaFile, endpoint: string) {
-  const normalizedEndpoint = endpoint.trim().replace(/\/+$/, '');
-  const url = new URL(normalizedEndpoint);
-  if (url.protocol !== 'https:') {
-    throw new Error('L’adresse du service de reconnaissance doit commencer par https://.');
-  }
-
-  const file = new File(item.uri);
-  if (file.size > 20 * 1024 * 1024) {
-    throw new Error('Ce MP3 dépasse la limite de 20 Mo du service de reconnaissance.');
-  }
-  const formData = new FormData();
-  formData.append('file', file, item.name);
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 45000);
-  try {
-    const response = await fetch(`${normalizedEndpoint}/recognize`, {
-      method: 'POST',
-      body: formData,
-      signal: controller.signal,
-    });
-    const payload = (await response.json()) as {
-      error?: string;
-      track?: Partial<RecognizedTrack> | null;
-    };
-    if (!response.ok) {
-      throw new Error(payload.error ?? `Le service de reconnaissance a répondu ${response.status}.`);
-    }
-    if (
-      typeof payload.track?.title !== 'string' ||
-      typeof payload.track.artist !== 'string'
-    ) {
-      return undefined;
-    }
-    return {
-      title: payload.track.title,
-      artist: payload.track.artist,
-      ...(typeof payload.track.album === 'string' ? { album: payload.track.album } : {}),
-    } satisfies RecognizedTrack;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 async function saveDownloadedArtwork(uri: string, cacheKey: string) {
   if (!uri.startsWith('https://')) return undefined;
   artworkDirectory.create({ intermediates: true, idempotent: true });
@@ -1501,9 +1449,6 @@ export default function App() {
   const [isSearchingArtwork, setIsSearchingArtwork] = useState(false);
   const [artworkSearchProgress, setArtworkSearchProgress] = useState(0);
   const [artworkSearchTotal, setArtworkSearchTotal] = useState(0);
-  const [musicRecognitionEnabled, setMusicRecognitionEnabled] = useState(false);
-  const [musicRecognitionEndpoint, setMusicRecognitionEndpoint] = useState('');
-  const [musicRecognitionSettingsLoaded, setMusicRecognitionSettingsLoaded] = useState(false);
   const [loopMode, setLoopMode] = useState<LoopMode>('off');
   const [visualizerEnabled, setVisualizerEnabled] = useState(false);
   const [showLyrics, setShowLyrics] = useState(false);
@@ -1794,102 +1739,6 @@ export default function App() {
     return { found, total: missingArtwork.length };
   }, [applyArtworkToRelatedTracks]);
 
-  const saveMusicRecognitionSettings = async (enabled: boolean, endpoint: string) => {
-    try {
-      await AsyncStorage.setItem(
-        MUSIC_RECOGNITION_SETTINGS_KEY,
-        JSON.stringify({ enabled, endpoint }),
-      );
-      setMusicRecognitionEnabled(enabled);
-      setMusicRecognitionEndpoint(endpoint);
-    } catch (error) {
-      Alert.alert(
-        'Réglage non enregistré',
-        error instanceof Error ? error.message : 'Le réglage de reconnaissance n’a pas pu être enregistré.',
-      );
-    }
-  };
-
-  const toggleMusicRecognition = () => {
-    if (musicRecognitionEnabled) {
-      void saveMusicRecognitionSettings(false, musicRecognitionEndpoint);
-      return;
-    }
-    if (!musicRecognitionEndpoint.trim()) {
-      Alert.alert('Adresse requise', 'Saisissez d’abord l’adresse HTTPS de votre Worker Cloudflare.');
-      return;
-    }
-    try {
-      if (new URL(musicRecognitionEndpoint.trim()).protocol !== 'https:') {
-        Alert.alert('Adresse non sécurisée', 'Le service de reconnaissance doit utiliser HTTPS.');
-        return;
-      }
-    } catch {
-      Alert.alert('Adresse invalide', 'Saisissez une adresse HTTPS valide pour votre Worker Cloudflare.');
-      return;
-    }
-    Alert.alert(
-      'Activer la reconnaissance audio ?',
-      'À l’import, Tempo cherchera d’abord une pochette dans les catalogues habituels. Si aucune n’est trouvée, le fichier MP3 complet sera envoyé à votre Worker Cloudflare, puis à AudD, pour identifier le morceau. Le fichier n’est pas conservé par Tempo côté serveur.',
-      [
-        { text: 'Annuler', style: 'cancel' },
-        {
-          text: 'Activer',
-          onPress: () => void saveMusicRecognitionSettings(true, musicRecognitionEndpoint),
-        },
-      ],
-    );
-  };
-
-  const identifyImportedTracks = useCallback(async (items: MediaFile[]) => {
-    const candidates = items.filter((item) => item.kind === 'audio' && !item.artworkUri);
-    if (candidates.length === 0) return;
-    if (!musicRecognitionEndpoint.trim()) {
-      Alert.alert('Service non configuré', 'Ajoutez l’adresse de votre Worker Cloudflare dans les réglages de reconnaissance audio.');
-      return;
-    }
-
-    setIsSearchingArtwork(true);
-    setArtworkSearchProgress(0);
-    setArtworkSearchTotal(candidates.length);
-    let found = 0;
-    let identified = 0;
-    try {
-      for (const [index, item] of candidates.entries()) {
-        let artworkItem = item;
-        let artworkUri = await findOnlineArtwork(item);
-        if (!artworkUri) {
-          const recognized = await recognizeAudioTrack(item, musicRecognitionEndpoint);
-          if (recognized) {
-            identified += 1;
-            const enrichedItem = { ...item, ...recognized };
-            artworkItem = enrichedItem;
-            setMediaFiles((current) =>
-              current.map((track) => track.uri === item.uri ? enrichedItem : track),
-            );
-            artworkUri = await findOnlineArtwork(enrichedItem, true);
-          }
-        }
-        if (artworkUri) {
-          found += 1;
-          await applyArtworkToRelatedTracks(artworkItem, artworkUri);
-        }
-        setArtworkSearchProgress(index + 1);
-      }
-      Alert.alert(
-        'Recherche terminée',
-        `${identified} morceau${identified === 1 ? '' : 'x'} identifié${identified === 1 ? '' : 's'} et ${found} pochette${found === 1 ? '' : 's'} trouvée${found === 1 ? '' : 's'}.`,
-      );
-    } catch (error) {
-      Alert.alert(
-        'Reconnaissance impossible',
-        error instanceof Error ? error.message : 'Une erreur inattendue est survenue.',
-      );
-    } finally {
-      setIsSearchingArtwork(false);
-    }
-  }, [applyArtworkToRelatedTracks, musicRecognitionEndpoint]);
-
   const searchMissingArtwork = async (items: MediaFile[] = mediaFiles) => {
     const missingArtwork = items.filter((item) => item.kind === 'audio' && !item.artworkUri);
     if (missingArtwork.length === 0) {
@@ -2170,40 +2019,6 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    const loadMusicRecognitionSettings = async () => {
-      try {
-        const stored = await AsyncStorage.getItem(MUSIC_RECOGNITION_SETTINGS_KEY);
-        if (stored === null) return;
-        const parsed: unknown = JSON.parse(stored);
-        if (
-          !parsed ||
-          typeof parsed !== 'object' ||
-          typeof (parsed as Record<string, unknown>).enabled !== 'boolean' ||
-          typeof (parsed as Record<string, unknown>).endpoint !== 'string'
-        ) {
-          throw new Error('Les réglages de reconnaissance audio sont dans un format invalide.');
-        }
-        if (active) {
-          setMusicRecognitionEnabled((parsed as { enabled: boolean }).enabled);
-          setMusicRecognitionEndpoint((parsed as { endpoint: string }).endpoint);
-        }
-      } catch (error) {
-        Alert.alert(
-          'Chargement des réglages impossible',
-          error instanceof Error ? error.message : 'Une erreur inattendue est survenue.',
-        );
-      } finally {
-        if (active) setMusicRecognitionSettingsLoaded(true);
-      }
-    };
-    void loadMusicRecognitionSettings();
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
     listenCountsLoadRef.current = (async () => {
       try {
         const stored = await AsyncStorage.getItem(LISTEN_COUNTS_STORAGE_KEY);
@@ -2400,11 +2215,7 @@ export default function App() {
         });
         if (!selectedUri) playMedia(imported[0]);
         void enrichImportedArtists(imported);
-        if (musicRecognitionEnabled && musicRecognitionSettingsLoaded) {
-          void identifyImportedTracks(imported);
-        } else {
-          offerArtworkSearch(imported);
-        }
+        offerArtworkSearch(imported);
       }
     } catch (error) {
       Alert.alert(
@@ -2514,52 +2325,6 @@ export default function App() {
           <Text style={styles.importIcon}>＋</Text>
           <Text style={styles.importText}>Importer des fichiers</Text>
         </Pressable>
-        <View style={styles.recognitionCard}>
-          <View style={styles.recognitionHeader}>
-            <View style={styles.recognitionCopy}>
-              <Text style={styles.recognitionTitle}>IDENTIFICATION AUDIO</Text>
-              <Text style={styles.recognitionDescription}>
-                Recherche automatique à l’import si les catalogues ne trouvent pas de pochette.
-              </Text>
-            </View>
-            <Pressable
-              accessibilityRole="switch"
-              accessibilityState={{ checked: musicRecognitionEnabled }}
-              disabled={!musicRecognitionSettingsLoaded}
-              onPress={toggleMusicRecognition}
-              style={[
-                styles.recognitionToggle,
-                musicRecognitionEnabled && styles.recognitionToggleActive,
-                !musicRecognitionSettingsLoaded && styles.disabledControl,
-              ]}
-            >
-              <Text style={[
-                styles.recognitionToggleText,
-                musicRecognitionEnabled && styles.recognitionToggleTextActive,
-              ]}>
-                {musicRecognitionEnabled ? 'Activée' : 'Désactivée'}
-              </Text>
-            </Pressable>
-          </View>
-          <TextInput
-            accessibilityLabel="Adresse HTTPS du Worker Cloudflare"
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            onChangeText={setMusicRecognitionEndpoint}
-            onEndEditing={() => void saveMusicRecognitionSettings(
-              musicRecognitionEnabled,
-              musicRecognitionEndpoint,
-            )}
-            placeholder="https://votre-worker.workers.dev"
-            placeholderTextColor="#777783"
-            style={styles.recognitionEndpointInput}
-            value={musicRecognitionEndpoint}
-          />
-          <Text style={styles.recognitionPrivacy}>
-            Le MP3 complet est envoyé à AudD uniquement si aucune pochette n’est trouvée et si l’option est activée.
-          </Text>
-        </View>
         {missingArtworkCount > 0 && (
           <Pressable
             accessibilityRole="button"
@@ -3290,73 +3055,6 @@ const styles = StyleSheet.create({
     color: '#17151A',
     fontWeight: '700',
     fontSize: 15,
-  },
-  recognitionCard: {
-    marginTop: 16,
-    padding: 14,
-    borderRadius: 16,
-    backgroundColor: '#1C1D25',
-    borderWidth: 1,
-    borderColor: '#2D2E39',
-    gap: 10,
-  },
-  recognitionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  recognitionCopy: {
-    flex: 1,
-    gap: 5,
-  },
-  recognitionTitle: {
-    color: '#F17859',
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1.3,
-  },
-  recognitionDescription: {
-    color: '#C5C2C5',
-    fontSize: 11,
-    lineHeight: 16,
-  },
-  recognitionToggle: {
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: '#292932',
-    borderWidth: 1,
-    borderColor: '#454550',
-  },
-  recognitionToggleActive: {
-    backgroundColor: '#F17859',
-    borderColor: '#F17859',
-  },
-  recognitionToggleText: {
-    color: '#D5D2D1',
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  recognitionToggleTextActive: {
-    color: '#17151A',
-  },
-  recognitionEndpointInput: {
-    minHeight: 40,
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    color: '#F6F2EE',
-    backgroundColor: '#13141A',
-    borderWidth: 1,
-    borderColor: '#343540',
-    fontSize: 12,
-  },
-  recognitionPrivacy: {
-    color: '#8E8D97',
-    fontSize: 10,
-    lineHeight: 15,
-  },
-  disabledControl: {
-    opacity: 0.55,
   },
   artworkSearchButton: {
     alignSelf: 'center',
