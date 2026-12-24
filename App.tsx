@@ -163,6 +163,10 @@ function findNullByte(bytes: Uint8Array, start: number, utf16 = false) {
 
 type Id3Metadata = Pick<MediaFile, 'artworkUri' | 'title' | 'artist' | 'album' | 'duration'>;
 
+function isNumericTrackNumber(value?: string) {
+  return /^\d{1,3}$/.test(value?.trim() ?? '');
+}
+
 function decodeId3Text(frame: Uint8Array) {
   if (frame.length < 2) return '';
   const encoding = frame[0];
@@ -242,7 +246,10 @@ async function extractId3Metadata(uri: string): Promise<Id3Metadata> {
 
       const payload = tag.subarray(offset + frameHeaderSize, offset + frameHeaderSize + frameSize);
       if (frameId === titleFrameId) metadata.title = decodeId3Text(payload);
-      if (frameId === artistFrameId) metadata.artist = decodeId3Text(payload);
+      if (frameId === artistFrameId) {
+        const artist = decodeId3Text(payload);
+        if (!isNumericTrackNumber(artist)) metadata.artist = artist;
+      }
       if (frameId === albumFrameId) metadata.album = decodeId3Text(payload);
       if (durationFrameId && frameId === durationFrameId) {
         const durationMilliseconds = Number(decodeId3Text(payload));
@@ -752,7 +759,9 @@ function getArtworkSearchTerms(item: MediaFile) {
     rawTitle.match(/^\s*[【[]([^】\]]+)[】\]]/)?.[1] ??
     filenameTerms.title.match(/^\s*[【[]([^】\]]+)[】\]]/)?.[1] ??
     '';
-  const filenameArtist = /^\d+$/.test(filenameTerms.artist) ? '' : filenameTerms.artist;
+  const taggedArtist = isNumericTrackNumber(titleTerms.artist) ? '' : titleTerms.artist;
+  const metadataArtist = isNumericTrackNumber(item.artist) ? '' : item.artist;
+  const filenameArtist = isNumericTrackNumber(filenameTerms.artist) ? '' : filenameTerms.artist;
   const cleanTitle = (value: string) =>
     value
       .replace(/^\s*[【[][^】\]]+[】\]]\s*/, '')
@@ -762,7 +771,7 @@ function getArtworkSearchTerms(item: MediaFile) {
       .trim();
   return {
     title: cleanTitle(rawTitle),
-    artist: item.artist || titleTerms.artist || bracketedArtist || filenameArtist,
+    artist: metadataArtist || taggedArtist || bracketedArtist || filenameArtist,
   };
 }
 
@@ -1615,7 +1624,7 @@ export default function App() {
   const enrichImportedArtists = useCallback(async (items: MediaFile[]) => {
     const updates = new Map<string, MediaFile>();
     for (const item of items) {
-      if (item.kind !== 'audio' || item.artist) continue;
+      if (item.kind !== 'audio' || (item.artist && !isNumericTrackNumber(item.artist))) continue;
       const { title, artist: filenameArtist } = getArtworkSearchTerms(item);
       const artist =
         filenameArtist ||
@@ -1625,7 +1634,9 @@ export default function App() {
     if (updates.size === 0) return;
 
     const updateTrack = (track: MediaFile) =>
-      track.artist ? track : updates.get(track.uri) ?? track;
+      track.artist && !isNumericTrackNumber(track.artist)
+        ? track
+        : updates.get(track.uri) ?? track;
     setMediaFiles((current) => current.map(updateTrack));
     playbackQueue.current = {
       ...playbackQueue.current,
