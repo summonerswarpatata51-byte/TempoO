@@ -49,8 +49,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="tempo-o-apk-1.3.9-${GITHUB_SHA::7}"
+          tag="tempo-o-apk-1.4.0-${GITHUB_SHA::7}"
           gh release create "$tag" TempO.apk \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Temp’O 1.3.9 Android APK" \
-            --notes "APK Android Temp’O 1.3.9 générée depuis le commit ${GITHUB_SHA}"
+            --title "Temp’O 1.4.0 Android APK" \
+            --notes "APK Android Temp’O 1.4.0 générée depuis le commit ${GITHUB_SHA}"

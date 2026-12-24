@@ -574,6 +574,90 @@ async function findLyricsArtist(title: string, album: string, duration: number) 
     console.warn('Identification du morceau via LRCLIB impossible.', error);
   }
 
+  const catalogMatches: {
+    artist: string;
+    album: string;
+    duration: number;
+  }[] = [];
+  const [deezerResult, appleResult] = await Promise.allSettled([
+    fetchArtworkJson(`https://api.deezer.com/search?q=${encodeURIComponent(title)}&limit=25`),
+    fetchArtworkJson(
+      `https://itunes.apple.com/search?entity=song&limit=25&term=${encodeURIComponent(title)}`,
+    ),
+  ]);
+  if (deezerResult.status === 'fulfilled') {
+    const payload = deezerResult.value as {
+      data?: {
+        title?: string;
+        duration?: number;
+        artist?: { name?: string };
+        album?: { title?: string };
+      }[];
+    };
+    for (const track of payload.data ?? []) {
+      if (
+        normalizeArtworkSearchText(track.title ?? '') === normalizeArtworkSearchText(title) &&
+        track.artist?.name
+      ) {
+        catalogMatches.push({
+          artist: track.artist.name,
+          album: track.album?.title ?? '',
+          duration: track.duration ?? 0,
+        });
+      }
+    }
+  } else {
+    console.warn('Recherche Deezer de l’artiste impossible.', deezerResult.reason);
+  }
+  if (appleResult.status === 'fulfilled') {
+    const payload = appleResult.value as {
+      results?: {
+        trackName?: string;
+        artistName?: string;
+        collectionName?: string;
+        trackTimeMillis?: number;
+      }[];
+    };
+    for (const track of payload.results ?? []) {
+      if (
+        normalizeArtworkSearchText(track.trackName ?? '') === normalizeArtworkSearchText(title) &&
+        track.artistName
+      ) {
+        catalogMatches.push({
+          artist: track.artistName,
+          album: track.collectionName ?? '',
+          duration: track.trackTimeMillis ? track.trackTimeMillis / 1000 : 0,
+        });
+      }
+    }
+  } else {
+    console.warn('Recherche Apple Music de l’artiste impossible.', appleResult.reason);
+  }
+
+  let likelyMatches = catalogMatches;
+  const normalizedAlbum = normalizeArtworkSearchText(album);
+  if (normalizedAlbum) {
+    const albumMatches = likelyMatches.filter(
+      (candidate) => normalizeArtworkSearchText(candidate.album) === normalizedAlbum,
+    );
+    if (albumMatches.length > 0) likelyMatches = albumMatches;
+  }
+  if (duration > 0) {
+    const durationMatches = likelyMatches.filter(
+      (candidate) =>
+        candidate.duration > 0 &&
+        Math.abs(candidate.duration - duration) <= Math.max(8, duration * 0.04),
+    );
+    if (durationMatches.length > 0) likelyMatches = durationMatches;
+  }
+  const catalogArtists = new Map(
+    likelyMatches.map((candidate) => [
+      normalizeArtworkSearchText(candidate.artist),
+      candidate.artist,
+    ]),
+  );
+  if (catalogArtists.size === 1) return [...catalogArtists.values()][0];
+
   try {
     const escapeQuery = (value: string) => value.replace(/["\\]/g, '\\$&');
     const query = [

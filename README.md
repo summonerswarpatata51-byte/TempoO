@@ -11,7 +11,7 @@ Lecteur mobile de fichiers audio MP3 et de vidéos MP4, construit avec Expo et R
 - Compteur d’écoutes par morceau, conservé sur l’appareil et incrémenté au démarrage d’une lecture
 - Création, modification et suppression de playlists conservées sur l’appareil
 - Pochettes intégrées des MP3, avec visuel de remplacement si aucune image n’est présente
-- Lecture des tags MP3 à l’import et recherche facultative de l’artiste manquant par titre, album et durée pour compléter la bibliothèque
+- Lecture des tags MP3 à l’import et recherche de l’artiste manquant dans LRCLIB, MusicBrainz, Deezer et Apple Music, avec comparaison du titre, de l’album et de la durée lorsqu’ils sont disponibles
 - Lecture audio avec pause, reprise, avance/recul de 15 secondes et recherche
 - Navigation vers le morceau précédent ou suivant
 - Lecture successive des pistes d’une playlist, audio ou vidéo
